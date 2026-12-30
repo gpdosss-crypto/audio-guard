@@ -30,6 +30,7 @@ ap.add_argument('--win', type=float, default=2.0)
 ap.add_argument('--step', type=float, default=1.0)
 ap.add_argument('--asr', action='store_true', help='also run ASR speech detection (needs z-ai CLI)')
 ap.add_argument('--sr', type=int, default=22050)
+ap.add_argument('--sensitivity', choices=['strict','normal','source'], default='normal', help='source: flag SUSPECT windows too, keep strict floors')
 a = ap.parse_args()
 
 NOTE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -200,15 +201,50 @@ def judge(scores):
     return 'CLEAN'
 
 
+def window_energy(x, sr, t, win):
+    seg = x[int(t * sr):int((t + win) * sr)]
+    if len(seg) < 64:
+        return 0.0
+    return float(np.sqrt(np.mean(seg ** 2)))
+
+
 def main():
     x, sr = load_audio(a.input, a.sr)
     rows, verdicts = [], []
     t = 0.0
+    # silence floor: the 10th percentile window RMS — digital-silence edits sit on it,
+    # real source music sits well above it. A window must exceed the floor by >= 8 dB
+    # (i.e. x2.5 in amplitude) before its MUSIC/SUSPECT verdict counts.
+    floors = []
+    t2 = 0.0
+    while t2 + a.win <= len(x) / sr + 1e-6:
+        floors.append(window_energy(x, sr, t2, a.win))
+        t2 += a.step
+    floor = float(np.percentile(floors, 10)) if floors else 0.0
+    # a digital-silence edit has floor 0; use an absolute audibility floor too:
+    # under 1% of full scale (−40 dBFS) a window is essentially inaudible ambient hiss.
+    eff_floor = max(floor, 0.01)
     while t + a.win <= len(x) / sr + 1e-6:
         seg = x[int(t * sr):int((t + a.win) * sr)]
         s = {'H1': h1_harmonic_stack(seg, sr), 'H2': h2_sustained_tones(seg, sr),
              'H3': h3_key_clarity(seg, sr), 'H4': h4_beat(seg, sr), 'H5': round(h5_tonality(seg, sr), 2)}
         v = judge(s)
+        e = window_energy(x, sr, t, a.win)
+        # transient occupancy: music fills the window; a short SFX blip occupies <30%.
+        hop = max(1, int(sr * 0.05))
+        nsub = max(1, len(seg) // hop)
+        sub = np.array([np.sqrt(np.mean(seg[i * hop:min((i + 1) * hop, len(seg))] ** 2) + 1e-12) for i in range(nsub)])
+        occupancy = float((sub > max(0.01, eff_floor)).mean())
+        occ_gate = 0.3 if a.sensitivity != 'source' else 0.12
+        # relative gate: for a continuous quiet source (ambient bed), compare to its own p90
+        rel = float(np.percentile(floors, 90)) if floors else 0.0
+        abs_ok = e >= eff_floor * 2.5
+        rel_ok = e >= 0.5 * rel if rel > 0.02 else True
+        if v != 'CLEAN' and a.sensitivity != 'source' and (not abs_ok or occupancy < occ_gate):
+            v = 'CLEAN'          # a short blip on silence (e.g. one pop) is not music
+        if v != 'CLEAN' and a.sensitivity == 'source' and not (abs_ok or rel_ok):
+            v = 'CLEAN'
+        s['occupancy'] = round(occupancy, 2)
         rows.append({'t': round(t, 1), 'scores': {k: (round(v_, 2) if isinstance(v_, float) else v_) for k, v_ in s.items()}, 'verdict': v})
         verdicts.append(v)
         t += a.step
@@ -216,6 +252,8 @@ def main():
     if a.asr:
         speech = asr_speech(a.input)
     overall = 'MUSIC' if 'MUSIC' in verdicts else ('SUSPECT' if 'SUSPECT' in verdicts else 'CLEAN')
+    if a.sensitivity == 'source':
+        overall = 'SUSPECT' if 'SUSPECT' in verdicts and overall == 'CLEAN' else overall
     out = {'input': os.path.abspath(a.input), 'window_sec': a.win, 'step_sec': a.step,
            'speech_chunks': speech, 'speech': bool(speech), 'music_windows': [r['t'] for r in rows if r['verdict'] == 'MUSIC'],
            'suspect_windows': [r['t'] for r in rows if r['verdict'] == 'SUSPECT'],
