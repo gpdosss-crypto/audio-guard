@@ -10,9 +10,12 @@
 python3 -I tools/audio_guard.py <video.mp4>                # فحص الموسيقى
 python3 -I tools/audio_guard.py <video.mp4> --asr          # + فحص الكلام (يحتاج z-ai CLI)
 python3 -I tools/audio_guard.py <video.mp4> --json out.json --win 2.0 --step 1.0
+python3 -I tools/audio_guard.py <source.mkv> --sensitivity source   # للمصادر: يكشف أيضا ambient الهادئ نسبيا
 ```
 
 **أكواد الخروج**: 0 = نظيف • 1 = موسيقى • 2 = كلام • 3 = خطأ.
+
+**بوابة الطاقة والإشغال** (v1.1): نافذة تحتوي نقرة SFX واحدة فوق صمت رقمي لا تُحكم موسيقى (إشغال < 30%)، بينما المصدر الهادئ المستمر (ambient) يقارن بطاقته الذاتية (p90) في وضع `--sensitivity source` فلا يفلت.
 
 ## كيف تكتشف الموسيقى (خمس اختبارات مستقلة لكل نافذة ثانيتين)
 | الاختبار | ماذا يقيس |
