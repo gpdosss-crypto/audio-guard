@@ -181,7 +181,9 @@ def asr_speech(path):
             r = subprocess.run(['z-ai', 'asr', '--file', w, '-o', w + '.json'], capture_output=True, text=True)
             try:
                 d = json.load(open(w + '.json'))
-                if (d.get('text') or '').strip():
+                t = (d.get('text') or '').strip()
+                # symbol-only transcripts (e.g. a lone '#' hallucinated on SFX) are not speech
+                if t and any(ch.isalpha() or ch.isdigit() for ch in t):
                     hits.append((t, (t + min(28, dur - t)), d['text'][:60]))
             except Exception:
                 pass
